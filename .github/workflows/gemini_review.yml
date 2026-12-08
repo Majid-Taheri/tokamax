@@ -17,9 +17,8 @@
 # .github/skills/tokamax-review/SKILL.md.
 #
 # A review runs when a non-draft pull request is opened or marked ready for
-# review. For a pull request from a fork, the author must have contributed to
-# this repository before. A maintainer can also request a review on any pull
-# request by commenting `@gemini-cli /review`.
+# review (for a fork, the author must have contributed before), or when a
+# maintainer posts a PR comment containing `@gemini-cli /review`.
 #
 # Pull requests that Copybara opens for internal changes are skipped (a bot
 # opens them, on branches named `test_<number>`). Those changes are reviewed
@@ -41,10 +40,6 @@ on:
     types: ['opened', 'ready_for_review']
   issue_comment: # zizmor: ignore[dangerous-triggers]
     types: ['created']
-  pull_request_review_comment:
-    types: ['created']
-  pull_request_review:
-    types: ['submitted']
 
 jobs:
   review:
@@ -62,14 +57,11 @@ jobs:
         github.event.sender.type == 'User' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.pull_request.author_association)
       ) || (
-        (
-          github.event_name == 'pull_request_review_comment' ||
-          github.event_name == 'pull_request_review' ||
-          (github.event_name == 'issue_comment' && github.event.issue.pull_request)
-        ) &&
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
         github.event.sender.type == 'User' &&
-        startsWith(github.event.comment.body || github.event.review.body, '@gemini-cli /review') &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association || github.event.review.author_association)
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+        contains(github.event.comment.body, '@gemini-cli /review')
       )
     concurrency:
       group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}'
@@ -79,6 +71,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: 'read'
+      # Needed for optional GCP Workload Identity Federation auth.
       id-token: 'write'
       issues: 'write'
       pull-requests: 'write'
@@ -107,7 +100,7 @@ jobs:
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         env:
           GEMINI_CLI_TRUST_WORKSPACE: 'true'
-          GITHUB_TOKEN: '${{ steps.mint_identity_token.outputs.token || secrets.GITHUB_TOKEN || github.token }}'
+          GITHUB_TOKEN: '${{ steps.mint_identity_token.outputs.token || github.token }}'
         with:
           gcp_location: '${{ vars.GOOGLE_CLOUD_LOCATION }}'
           gcp_project_id: '${{ vars.GOOGLE_CLOUD_PROJECT }}'
@@ -119,7 +112,6 @@ jobs:
           # The GEMINI_MODEL repository variable overrides this default.
           gemini_model: '${{ vars.GEMINI_MODEL || ''gemini-4-hydrogen'' }}'
           google_api_key: '${{ secrets.GOOGLE_API_KEY }}'
-          use_gemini_code_assist: '${{ vars.GOOGLE_GENAI_USE_GCA }}'
           use_vertex_ai: '${{ vars.GOOGLE_GENAI_USE_VERTEXAI }}'
           settings: |-
             {
@@ -127,8 +119,7 @@ jobs:
                 "maxSessionTurns": 100
               },
               "telemetry": {
-                "enabled": false,
-                "target": "gcp"
+                "enabled": false
               },
               "mcpServers": {
                 "github": {
@@ -170,8 +161,9 @@ jobs:
             workspace and follow it.
 
             Use the GitHub tools for everything on GitHub:
-            - `pull_request_read` returns the description, the changed files,
-              and the diff.
+            - `pull_request_read` with `pullNumber` and `method: "get"`,
+              `"get_files"`, or `"get_diff"` returns the description, the changed
+              files, and the diff.
             - `get_file_contents` with `ref: refs/pull/<number>/head` returns
               the rest of a changed file.
 
@@ -182,8 +174,10 @@ jobs:
                call `pull_request_review_write` with `method: "delete_pending"`
                first and retry.
             2. Add an inline comment for each finding with
-               `add_comment_to_pending_review`. Comment only on lines that the
-               diff adds or removes.
+               `add_comment_to_pending_review` (`pullNumber`,
+               `subjectType: "LINE"`, `path`, `line`, `side`, `body`). Comment
+               only on lines that the diff adds or removes.
             3. Submit the review: `pull_request_review_write` with
-               `method: "submit_pending"`, `event: "COMMENT"`, and a short
-               summary as `body`.
+               `method: "submit_pending"`, `event: "COMMENT"`, and a 1-2 sentence
+               plain summary as `body` (no emoji severity badges or multi-section
+               headers).
